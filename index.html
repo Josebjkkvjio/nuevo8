@@ -1,0 +1,343 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { PlayCircle, StopCircle, Trash2, Wifi, WifiOff, AlertCircle, CheckCircle, XCircle } from 'lucide-react';
+
+const CredentialTester = () => {
+  const [targetUrl, setTargetUrl] = useState('');
+  const [credentials, setCredentials] = useState('');
+  const [status, setStatus] = useState({
+    running: false,
+    progress: 0,
+    total: 0,
+    current: '-',
+    results: { success: 0, failed: 0, valid_credentials: [] },
+    logs: []
+  });
+  const [connected, setConnected] = useState(true);
+  const [sessionId] = useState(() => `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`);
+  
+  const statusIntervalRef = useRef(null);
+  const isRunningRef = useRef(false);
+  const logsEndRef = useRef(null);
+
+  const fetchStatus = useCallback(async () => {
+    try {
+      const response = await fetch(`/api/status?session_id=${sessionId}`);
+      const data = await response.json();
+      
+      setStatus(prev => {
+        if (JSON.stringify(prev) === JSON.stringify(data)) return prev;
+        return data;
+      });
+      
+      setConnected(true);
+      isRunningRef.current = data.running;
+      
+      if (!data.running && statusIntervalRef.current) {
+        clearInterval(statusIntervalRef.current);
+        statusIntervalRef.current = null;
+      }
+    } catch (error) {
+      console.error('Error fetching status:', error);
+      setConnected(false);
+    }
+  }, [sessionId]);
+
+  const startPolling = useCallback(() => {
+    if (statusIntervalRef.current) return;
+    
+    fetchStatus();
+    statusIntervalRef.current = setInterval(fetchStatus, 2000);
+  }, [fetchStatus]);
+
+  const stopPolling = useCallback(() => {
+    if (statusIntervalRef.current) {
+      clearInterval(statusIntervalRef.current);
+      statusIntervalRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopPolling();
+      if (isRunningRef.current) {
+        fetch('/api/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sessionId }),
+          keepalive: true
+        }).catch(() => {});
+      }
+    };
+  }, [sessionId, stopPolling]);
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else if (isRunningRef.current) {
+        startPolling();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [startPolling, stopPolling]);
+
+  useEffect(() => {
+    logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [status.logs]);
+
+  const startTest = async () => {
+    if (!targetUrl.trim() || !credentials.trim()) {
+      alert('Por favor completa todos los campos');
+      return;
+    }
+
+    const lines = credentials.split('\n').filter(l => l.trim() && l.includes(':'));
+    if (lines.length > 100) {
+      alert('⛔ Máximo 100 credenciales por test');
+      return;
+    }
+
+    try {
+      const response = await fetch('/api/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target_url: targetUrl,
+          credentials: credentials,
+          session_id: sessionId
+        })
+      });
+
+      const data = await response.json();
+
+      if (response.ok) {
+        isRunningRef.current = true;
+        startPolling();
+      } else {
+        alert('Error: ' + data.error);
+      }
+    } catch (error) {
+      alert('Error de conexión: ' + error.message);
+    }
+  };
+
+  const stopTest = async () => {
+    try {
+      await fetch('/api/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId })
+      });
+      isRunningRef.current = false;
+      stopPolling();
+    } catch (error) {
+      console.error('Error stopping test:', error);
+    }
+  };
+
+  const clearLogs = async () => {
+    try {
+      await fetch('/api/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId })
+      });
+      setStatus(prev => ({
+        ...prev,
+        logs: [],
+        results: { success: 0, failed: 0, valid_credentials: [] }
+      }));
+    } catch (error) {
+      console.error('Error clearing logs:', error);
+    }
+  };
+
+  const percentage = status.total > 0 ? ((status.progress / status.total) * 100).toFixed(1) : 0;
+
+  const getLogIcon = (type) => {
+    switch(type) {
+      case 'success': return <CheckCircle className="w-4 h-4 text-green-500" />;
+      case 'error': return <XCircle className="w-4 h-4 text-red-500" />;
+      default: return <AlertCircle className="w-4 h-4 text-blue-500" />;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-purple-600 to-purple-900 p-4">
+      {/* Connection Status */}
+      <div className="fixed top-4 right-4 z-50">
+        <div className={`flex items-center gap-2 px-4 py-2 rounded-full text-white font-semibold shadow-lg ${
+          connected ? 'bg-green-500' : 'bg-red-500'
+        }`}>
+          {connected ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
+          {connected ? 'Conectado' : 'Desconectado'}
+        </div>
+      </div>
+
+      {/* Main Container */}
+      <div className="max-w-6xl mx-auto">
+        <div className="bg-white rounded-2xl shadow-2xl overflow-hidden">
+          {/* Header */}
+          <div className="bg-gradient-to-r from-purple-600 to-purple-800 text-white p-8 text-center">
+            <h1 className="text-4xl font-bold mb-2">🔐 Login Credential Tester</h1>
+            <p className="text-purple-200">Sistema optimizado para alta concurrencia</p>
+          </div>
+
+          {/* Content */}
+          <div className="p-8">
+            {/* Warning Box */}
+            <div className="bg-yellow-50 border-2 border-yellow-400 rounded-lg p-4 mb-6 flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-yellow-600 flex-shrink-0 mt-0.5" />
+              <div className="text-yellow-800">
+                <strong>Límite:</strong> Máximo 100 credenciales por test. El servidor soporta hasta 50 tests simultáneos.
+              </div>
+            </div>
+
+            {/* URL Input */}
+            <div className="mb-6">
+              <label className="block text-gray-700 font-semibold mb-2">
+                🌐 URL Objetivo:
+              </label>
+              <input
+                type="text"
+                value={targetUrl}
+                onChange={(e) => setTargetUrl(e.target.value)}
+                placeholder="https://ejemplo.com/login"
+                className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-purple-500 focus:outline-none transition-colors"
+                disabled={status.running}
+              />
+            </div>
+
+            {/* Credentials Input */}
+            <div className="mb-6">
+              <label className="block text-gray-700 font-semibold mb-2">
+                🔑 Credenciales (máximo 100, formato: email:password):
+              </label>
+              <textarea
+                value={credentials}
+                onChange={(e) => setCredentials(e.target.value)}
+                rows={10}
+                placeholder="usuario1@gmail.com:password123&#10;usuario2@hotmail.com:password456&#10;usuario3@yahoo.com:password789"
+                className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-purple-500 focus:outline-none transition-colors font-mono text-sm"
+                disabled={status.running}
+              />
+            </div>
+
+            {/* Buttons */}
+            <div className="flex gap-4 mb-8">
+              <button
+                onClick={startTest}
+                disabled={status.running}
+                className="flex-1 flex items-center justify-center gap-2 bg-gradient-to-r from-purple-600 to-purple-700 text-white px-6 py-4 rounded-lg font-semibold hover:from-purple-700 hover:to-purple-800 disabled:from-gray-400 disabled:to-gray-500 disabled:cursor-not-allowed transition-all transform hover:scale-105 disabled:transform-none shadow-lg"
+              >
+                <PlayCircle className="w-5 h-5" />
+                Iniciar Test
+              </button>
+              <button
+                onClick={stopTest}
+                disabled={!status.running}
+                className="flex-1 flex items-center justify-center gap-2 bg-red-500 text-white px-6 py-4 rounded-lg font-semibold hover:bg-red-600 disabled:bg-gray-400 disabled:cursor-not-allowed transition-all shadow-lg"
+              >
+                <StopCircle className="w-5 h-5" />
+                Detener
+              </button>
+              <button
+                onClick={clearLogs}
+                className="flex-1 flex items-center justify-center gap-2 bg-gray-600 text-white px-6 py-4 rounded-lg font-semibold hover:bg-gray-700 transition-all shadow-lg"
+              >
+                <Trash2 className="w-5 h-5" />
+                Limpiar Logs
+              </button>
+            </div>
+
+            {/* Status Box */}
+            <div className="bg-gray-50 border-l-4 border-purple-600 rounded-lg p-6 mb-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 mb-4">
+                <div className="bg-white rounded-lg p-4 shadow">
+                  <div className="text-sm text-gray-600 mb-1">Estado:</div>
+                  <div className={`font-bold ${status.running ? 'text-purple-600 animate-pulse' : 'text-gray-600'}`}>
+                    {status.running ? '▶️ Ejecutando...' : '⏸️ Detenido'}
+                  </div>
+                </div>
+                <div className="bg-white rounded-lg p-4 shadow">
+                  <div className="text-sm text-gray-600 mb-1">Progreso:</div>
+                  <div className="font-bold text-gray-800">{status.progress} / {status.total}</div>
+                </div>
+                <div className="bg-white rounded-lg p-4 shadow">
+                  <div className="text-sm text-gray-600 mb-1">Credencial Actual:</div>
+                  <div className="font-bold text-gray-800 truncate">{status.current}</div>
+                </div>
+                <div className="bg-white rounded-lg p-4 shadow">
+                  <div className="text-sm text-gray-600 mb-1">Éxitos:</div>
+                  <div className="font-bold text-green-600">{status.results.success}</div>
+                </div>
+                <div className="bg-white rounded-lg p-4 shadow">
+                  <div className="text-sm text-gray-600 mb-1">Fallidos:</div>
+                  <div className="font-bold text-red-600">{status.results.failed}</div>
+                </div>
+              </div>
+
+              {/* Progress Bar */}
+              <div className="w-full h-8 bg-gray-300 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-purple-600 to-purple-800 flex items-center justify-center text-white font-semibold text-sm transition-all duration-300"
+                  style={{ width: `${percentage}%` }}
+                >
+                  {percentage}%
+                </div>
+              </div>
+            </div>
+
+            {/* Valid Credentials Results */}
+            {status.results.valid_credentials.length > 0 && (
+              <div className="bg-blue-50 border-2 border-blue-400 rounded-lg p-6 mb-6">
+                <h3 className="text-xl font-bold text-blue-700 mb-4">✅ Credenciales Válidas Encontradas:</h3>
+                <div className="space-y-2">
+                  {status.results.valid_credentials.map((cred, index) => (
+                    <div key={index} className="bg-white rounded-lg p-3 font-mono text-sm shadow">
+                      🔓 {cred.username}:{cred.password}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Logs */}
+            <div className="mb-4">
+              <h3 className="text-xl font-semibold text-gray-800 mb-3">📊 Logs en Tiempo Real:</h3>
+              <div className="bg-gray-900 rounded-lg p-6 max-h-96 overflow-y-auto">
+                {status.logs.length === 0 ? (
+                  <div className="text-gray-400 font-mono text-sm flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4" />
+                    Sistema listo. Esperando instrucciones...
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {status.logs.map((log, index) => (
+                      <div key={index} className="flex items-start gap-2 text-sm font-mono border-b border-gray-800 py-2">
+                        {getLogIcon(log.type)}
+                        <span className="text-gray-500">[{log.time}]</span>
+                        <span className={`flex-1 ${
+                          log.type === 'success' ? 'text-green-400' :
+                          log.type === 'error' ? 'text-red-400' :
+                          'text-blue-400'
+                        }`}>
+                          {log.message}
+                        </span>
+                      </div>
+                    ))}
+                    <div ref={logsEndRef} />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default CredentialTester;
